@@ -151,6 +151,7 @@ class GoodTransferCheckController extends Controller
                 'accepted' => $result['accepted'],
                 'requires_override' => $result['requires_override'],
                 'message' => $result['message'],
+                'lines' => $result['lines'] ?? [],
                 'line' => $line ? [
                     'id' => $line->id,
                     'scanned_base_qty' => (float) $line->scanned_base_qty,
@@ -261,3 +262,4 @@ class GoodTransferCheckController extends Controller
         }
     }
 }
+

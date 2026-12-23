@@ -262,7 +262,8 @@
                 return { ok: false, data };
             }
 
-            updateLineUI(data.line);
+            const lines = data.lines?.length ? data.lines : [data.line];
+            lines.forEach(updateLineUI);
 
             if (data.session_complete && finalizeBtn) {
                 finalizeBtn.disabled = false;
@@ -527,3 +528,4 @@
     focusManualScanner();
 })();
 </script>
+

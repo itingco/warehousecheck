@@ -6,12 +6,13 @@ use App\Models\GoodTransferCheckDetail;
 use App\Models\GoodTransferCheckHeader;
 use App\Models\GoodTransferCheckOverride;
 use App\Models\GoodTransferCheckScanError;
-use App\Models\GoodTransferCheckScanLog;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 class GoodTransferCheckService
 {
+    use AllocatesBarcodeScans;
+
     public function __construct(
         private readonly GoodTransferSourceService $source,
         private readonly BarcodeService $barcodeService,
@@ -179,160 +180,7 @@ class GoodTransferCheckService
             );
         }
 
-        $itemCode = trim((string) $resolved->item_code);
-        $uomCode = $resolved->uom_code
-            ? trim((string) $resolved->uom_code)
-            : null;
-
-        $allItemLines = $header->details()
-            ->where('item_code', $itemCode)
-            ->orderBy('source_detail_id')
-            ->get();
-
-        if ($allItemLines->isEmpty()) {
-            $this->logError(
-                $header,
-                $barcode,
-                $itemCode,
-                $uomCode,
-                'ITEM_NOT_IN_TRANSFER',
-                'Item dari barcode tidak ada di Good Transfer.',
-                $checker
-            );
-
-            throw new \RuntimeException(
-                'Item tidak ada di Good Transfer. Salah scan sudah dicatat.'
-            );
-        }
-
-        if ($resolved->ratio_qty === null || (int) $resolved->ratio_qty <= 0) {
-            return [
-                'accepted' => false,
-                'requires_override' => true,
-                'message' =>
-                    'Barcode ditemukan, tetapi ratio tidak tersedia. '
-                    . 'Gunakan Supervisor Override pada item terkait.',
-                'line' => $allItemLines->firstWhere('status', 'PENDING'),
-                'complete' => false,
-            ];
-        }
-
-        $ratio = (int) $resolved->ratio_qty;
-
-        $candidate = $allItemLines
-            ->where('status', 'PENDING')
-            ->filter(fn (GoodTransferCheckDetail $line) =>
-                $line->expected_base_qty !== null
-            )
-            ->first(function (GoodTransferCheckDetail $line) use ($ratio) {
-                $remaining =
-                    (float) $line->expected_base_qty
-                    - (float) $line->scanned_base_qty;
-
-                return $remaining + 0.00001 >= $ratio;
-            });
-
-        if (!$candidate) {
-            $pendingWithoutRatio = $allItemLines
-                ->where('status', 'PENDING')
-                ->first(fn (GoodTransferCheckDetail $line) =>
-                    $line->expected_base_qty === null
-                );
-
-            if ($pendingWithoutRatio) {
-                return [
-                    'accepted' => false,
-                    'requires_override' => true,
-                    'message' =>
-                        'Item ada di Good Transfer tetapi ratio UOM tidak tersedia. '
-                        . 'Gunakan Supervisor Override.',
-                    'line' => $pendingWithoutRatio,
-                    'complete' => false,
-                ];
-            }
-
-            $this->logError(
-                $header,
-                $barcode,
-                $itemCode,
-                $uomCode,
-                'OVER_QTY',
-                'Quantity item sudah terpenuhi atau scan melebihi kebutuhan.',
-                $checker
-            );
-
-            throw new \RuntimeException(
-                'Quantity item sudah penuh / melebihi kebutuhan. '
-                . 'Salah scan sudah dicatat.'
-            );
-        }
-
-        DB::connection('apphub')->transaction(
-            function () use (
-                $header,
-                $candidate,
-                $ratio,
-                $checker,
-                $barcode,
-                $itemCode,
-                $uomCode
-            ) {
-                $line = GoodTransferCheckDetail::query()
-                    ->whereKey($candidate->id)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if ($line->status !== 'PENDING') {
-                    throw new \RuntimeException('Baris sudah selesai diproses.');
-                }
-
-                if ($line->expected_base_qty === null) {
-                    throw new \RuntimeException(
-                        'Baris tidak memiliki ratio dan harus di-override.'
-                    );
-                }
-
-                $newQty = (float) $line->scanned_base_qty + $ratio;
-                $expected = (float) $line->expected_base_qty;
-
-                if ($newQty > $expected + 0.00001) {
-                    throw new \RuntimeException(
-                        'Quantity scan melebihi kebutuhan.'
-                    );
-                }
-
-                $isComplete = abs($newQty - $expected) < 0.00001;
-
-                $line->update([
-                    'scanned_base_qty' => $newQty,
-                    'status' => $isComplete ? 'OK' : 'PENDING',
-                    'completed_at' => $isComplete ? now() : null,
-                ]);
-
-                GoodTransferCheckScanLog::create([
-                    'check_header_id' => $header->id,
-                    'check_detail_id' => $line->id,
-                    'barcode' => $barcode,
-                    'item_code' => $itemCode,
-                    'uom_code' => $uomCode,
-                    'ratio_qty' => $ratio,
-                    'checker_user_id' => $checker->id,
-                    'scanned_at' => now(),
-                ]);
-            }
-        );
-
-        $candidate->refresh();
-
-        return [
-            'accepted' => true,
-            'requires_override' => false,
-            'message' => $candidate->status === 'OK'
-                ? 'Item selesai.'
-                : 'Scan diterima.',
-            'line' => $candidate,
-            'complete' => $this->isReadyToFinalize($header),
-        ];
+        return $this->allocateScan($header, $checker, $barcode, $resolved);
     }
 
     public function override(
@@ -478,3 +326,4 @@ class GoodTransferCheckService
         ]);
     }
 }
+
